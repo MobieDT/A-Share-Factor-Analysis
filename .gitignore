@@ -1,0 +1,12 @@
+# 原始数据体积较大，不入库；本地存放于 data/raw/
+data/raw/
+report.md
+
+# The final course report is stored under docs/.
+
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+work_data_download*.out
+work_data_download*.err
