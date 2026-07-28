@@ -1,13 +1,11 @@
-# Table status
+# Result tables
 
-`3_anova.csv` is a legacy table created before the methodology revision. It is
-retained only to preserve the historical report; it is not valid evidence for
-the final report because Q1-Q5 returns in the same week are not independent.
+These tables are produced from the point-in-time processed data under
+`data/processed/`.
 
-Running `python src/analysis.py` now produces
-`3_quintile_repeated_measures.csv`, which reports a Friedman repeated-measures
-test with week as the blocking variable.
+- `2_premium_ttest.csv` reports the primary HAC mean tests and Holm-adjusted p-values.
+- `3_quintile_repeated_measures.csv` reports the Friedman repeated-measures test; the group-mean Spearman coefficient is descriptive only.
+- `4_capm_regression.csv` reports the single-index CAPM regression with Newey-West HAC standard errors.
+- `6_yearly_returns.csv` labels the first and final calendar-year segments as partial periods.
 
-All files in this directory remain conditional on the pre-revision processed
-returns until the raw data are restored and `python src/build_factors.py` is
-run. See `../../RESULTS_STATUS.md`.
+No independent-samples ANOVA table is used as evidence, because same-week Q1-Q5 portfolio returns are paired rather than independent.

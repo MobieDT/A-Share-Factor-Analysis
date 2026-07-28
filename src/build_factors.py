@@ -41,6 +41,7 @@ SAMPLE_END = "2026-06-30"
 MIN_LISTED_DAYS = 365         # 上市满 1 年
 FACTORS = ["value", "growth", "momentum", "size", "quality"]
 N_GROUPS = 5
+MIN_PRICE_COVERAGE = 0.60
 
 
 # ---------------------------------------------------------------- 数据读取
@@ -91,12 +92,6 @@ def load_financial() -> pd.DataFrame:
     fin = pd.concat(rows, ignore_index=True)
     fin = fin.dropna(subset=["NOTICE_DATE"])
     return fin.sort_values(["code", "NOTICE_DATE"])
-
-
-def load_constituents() -> pd.DataFrame:
-    df = pd.read_csv(os.path.join(RAW, "constituents.csv"), dtype={"成分券代码": str})
-    df["code"] = df["成分券代码"].str.zfill(6)
-    return df
 
 
 def get_listing_dates(px: pd.DataFrame) -> pd.Series:
@@ -221,37 +216,35 @@ def weekly_portfolio_returns(px, panel, factor) -> pd.DataFrame:
     return weekly
 
 
+def point_in_time_price_eligibility(px, rebal_dates) -> pd.DataFrame:
+    """Compute each stock's trailing-one-year price coverage at each rebalance.
+
+    The screen deliberately uses only observations available on or before the
+    rebalance date.  It replaces the former full-sample availability filter,
+    which used future observations when deciding early-period eligibility.
+    """
+    rows = []
+    for dt in rebal_dates:
+        t = px.loc[:dt].index[-1]
+        start = t - pd.DateOffset(years=1)
+        coverage = px.loc[(px.index > start) & (px.index <= t)].notna().mean()
+        rows.append(pd.DataFrame({
+            "code": coverage.index,
+            "rebalance_date": t,
+            "price_coverage_1y": coverage.values,
+        }))
+    return pd.concat(rows, ignore_index=True)
+
+
 def main():
     print("读取原始数据 ...")
     px = load_prices()
     val = load_valuation()
     fin = load_financial()
-    cons = load_constituents()
-
     n0 = px.shape[1]
-    # ---- 样本筛选
-    # 1) 剔除 ST 股（按成分股名单中的简称判断；沪深300成分股一般无 ST）
-    st_codes = cons.loc[cons["成分券名称"].str.contains("ST", na=False), "code"].tolist()
-    # 2) 剔除样本起点时上市不满 1 年的股票（其加入截面的时间自动顺延——
-    #    在每个调仓日检查上市时长，不满 1 年则该期不入选）
+    # ---- Point-in-time eligibility.  Historical ST flags are unavailable in
+    # the chosen sources, so no static current-name ST screen is applied.
     listing = get_listing_dates(px)
-
-    px = px.drop(columns=[c for c in st_codes if c in px.columns])
-    n1 = px.shape[1]
-
-    # 3) 剔除行情缺失严重的股票（样本期内有效交易日 < 60%）
-    valid_ratio = px.loc[SAMPLE_START:SAMPLE_END].notna().mean()
-    bad = valid_ratio[valid_ratio < 0.6].index.tolist()
-    px = px.drop(columns=bad)
-    n2 = px.shape[1]
-
-    pd.DataFrame(
-        {
-            "步骤": ["初始成分股", "剔除ST股", "剔除样本期数据缺失>40%"],
-            "剩余股票数": [n0, n1, n2],
-        }
-    ).to_csv(os.path.join(OUT, "sample_summary.csv"), index=False)
-    print(f"样本筛选: {n0} -> {n1} (剔ST) -> {n2} (剔缺失)")
 
     # ---- 调仓日：每个自然月最后一个交易日
     trade_dates = px.loc[SAMPLE_START:SAMPLE_END].index
@@ -262,11 +255,31 @@ def main():
     # ---- 上市不满 1 年的股票在对应调仓日剔除：构造可用性掩码
     print("构建因子面板 ...")
     panel = build_factor_panel(px, val, fin, rebal_dates)
-    # 应用上市时长过滤
+    coverage = point_in_time_price_eligibility(px, rebal_dates)
+    panel = panel.merge(coverage, on=["code", "rebalance_date"], how="left")
+    # Apply listing-age and trailing-price-coverage filters using only data
+    # known at each rebalance date.
     panel = panel.merge(listing.rename("list_date"), left_on="code", right_index=True, how="left")
-    ok = (panel["rebalance_date"] - panel["list_date"]).dt.days >= MIN_LISTED_DAYS
-    panel = panel[ok | panel["list_date"].isna()].drop(columns="list_date")
+    listed_long_enough = (panel["rebalance_date"] - panel["list_date"]).dt.days >= MIN_LISTED_DAYS
+    coverage_ok = panel["price_coverage_1y"] >= MIN_PRICE_COVERAGE
+    panel = panel[(listed_long_enough | panel["list_date"].isna()) & coverage_ok]
+    panel = panel.drop(columns=["list_date", "price_coverage_1y"])
     panel.to_csv(os.path.join(OUT, "factor_panel.csv"), index=False)
+    point_in_time = coverage.groupby("rebalance_date")["price_coverage_1y"].agg(
+        eligible_count=lambda s: int((s >= MIN_PRICE_COVERAGE).sum()),
+        total_count="size",
+    ).reset_index()
+    point_in_time.to_csv(os.path.join(OUT, "point_in_time_eligibility.csv"), index=False)
+    pd.DataFrame(
+        {
+            "步骤": ["初始固定股票池", "历史 ST 状态筛选", "逐期过去一年价格可得性筛选"],
+            "说明": [
+                str(n0),
+                "未执行：数据源不提供逐期 ST 状态",
+                f"每个调仓日执行；门槛为 {MIN_PRICE_COVERAGE:.0%}",
+            ],
+        }
+    ).to_csv(os.path.join(OUT, "sample_summary.csv"), index=False)
     print(f"因子面板: {panel.shape}, 调仓期数: {panel['rebalance_date'].nunique()}")
 
     # ---- 各因子组合周收益
